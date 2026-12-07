@@ -12,15 +12,9 @@ is configured.
 import os
 import pytest
 
-# Several sibling test files do os.environ.setdefault("ANTHROPIC_API_KEY",
-# "test-key-for-unit-tests") for isolation from needing a real key. Because
-# pytest imports test modules in file order, that dummy value can already be
-# in os.environ by the time this module is collected — so "is the var set at
-# all" is not a reliable presence check here. Explicitly excluding the known
-# dummy sentinel is what makes this skip correctly in the normal fast suite.
-_DUMMY_KEY = "test-key-for-unit-tests"
-_key = os.getenv("ANTHROPIC_API_KEY")
-HAS_REAL_KEY = bool(_key) and _key != _DUMMY_KEY
+# real Anthropic keys start with sk-ant-, so CI and unit-test placeholders skip these
+_key = os.getenv("ANTHROPIC_API_KEY", "")
+HAS_REAL_KEY = _key.startswith("sk-ant-")
 
 pytestmark = pytest.mark.skipif(
     not HAS_REAL_KEY,
