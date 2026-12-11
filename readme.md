@@ -211,6 +211,22 @@ python -m evals.weave_eval --model claude-sonnet-5-5 --effort medium   # cheaper
 
 It prints a per-task table, logs the evaluation to Weave, and saves per-task JSON to `evals/results/`, which is gitignored.
 
+There are two task suites. `easy` holds 10 textbook tasks. `hard` (`--suite hard`, in `evals/hard_tasks.py`) holds 10 edge-case tasks: strict parsing, Unicode identity, off-by-one boundaries, LRU ordering, bounded thread concurrency, a lazy stable merge, SemVer precedence, and a word-wrap spec that differs from `textwrap`. The hard tasks were committed before the agent ever ran on them and were not tuned afterwards.
+
+**Results so far.** Each suite was run once on 2026-12-11, with `claude-sonnet-5-5` at `medium` effort for every agent. Each task's limit was 3 attempts.
+
+| Suite | Hidden tests passed | Reviewer PASS on attempt 1 | Debug rounds | API calls | Tokens (in / out) | Cost |
+|---|---|---|---|---|---|---|
+| easy | 10/10 | 10/10 | 0 | 30 | 18,870 / 12,417 | ~$0.16 |
+| hard | 10/10 | 9/10 | 2 (one task) | 33 | 32,657 / 22,617 | ~$0.29 |
+
+What this does and doesn't show:
+
+- **The self-healing loop is not validated.** In 20 tasks the Reviewer never failed code that was actually wrong, so the "Debugger fixes a real bug" path has not run once.
+- **The one Debugger run was a false rejection.** The Reviewer failed `merge_sorted` 3 times, so the pipeline halted and would not have deployed it. The code was correct: it passed the hidden test, and every version was also checked against 3,000 random inputs for values and 3,000 for stability, with no errors. The Reviewer's objections were about code quality and cost, not correctness. The first draft did contain dead code (`... if False else ...`).
+- **Pipeline bug found.** In one round the Debugger returned two code blocks: a version, a note that it had found a bug, then a corrected version. `extract_code` keeps the first block, so the pipeline continued with the version the Debugger had rejected. Here the "bug" was a false alarm and both versions were correct, but in general this picks the wrong code.
+- **10/10 hidden tests is not proof of strength.** These are small, fully specified tasks, and the result comes from a single run of each suite.
+
 ---
 
 ## Project structure
