@@ -212,6 +212,20 @@ python -m evals.weave_eval --model claude-sonnet-5-5 --effort medium   # cheaper
 
 It prints a per-task table, logs the evaluation to Weave, and saves per-task JSON to `evals/results/`, which is gitignored.
 
+**Results: heavy suite.** One run on 2026-12-11 with `claude-sonnet-5-5` at `medium` effort for every agent and the PR-style Reviewer. The tasks were committed before the run and not tuned afterwards.
+
+| Hidden tests passed | Pipeline would deploy | Reviewer PASS on attempt 1 | Debug rounds | API calls | Tokens (in / out) | Cost |
+|---|---|---|---|---|---|---|
+| 10/10 | 9/10 | 9/10 | 4, across 3 tasks | 40 | 78,359 / 47,094 | ~$0.63 |
+
+Each of the 4 Debugger rounds was traced in Weave and checked by hand:
+
+- **`kv_store_transactions`: a real bug caught and fixed.** The Coder's draft crashed with `TypeError: unhashable type: 'list'` when a value was a list, which the spec allows. The Tester's own tests caught it, and the Debugger fixed it. The fixed version handles list and dict values, inside transactions too. The hidden test didn't cover this case, so the draft would have passed it anyway.
+- **`todo_api`: a false rejection.** The Reviewer reported two blocking bugs (`/todos/1\n` accepted, and a 404 instead of 405 for `PUT /todos/999`). Run against the draft, neither happens: it returns 404 and 405. That debug round wasn't needed.
+- **`url_shortener`: halted on correct code.** Round 1 came from a broken Tester test that called `shorten(..., custom_code="1")` without expecting the error the spec requires. Round 2 came from a Reviewer report that contradicts itself and asks for behaviour the spec doesn't require. The pipeline then halted because another Tester test expected `CodeTakenError` for a code that was never used. The final code passes the hidden test, but the pipeline would not have deployed it.
+
+What this shows: the self-healing loop worked once, on one real bug (1 of 4 debug rounds). The other 3 rounds came from false alarms by the Reviewer or the Tester, and false alarms cost one correct task its deploy. Every task's final code passed its hidden test. One run of 10 tasks is a small sample.
+
 **Earlier results.** Before the heavy suite, two smaller suites were each run once on 2026-12-11, with `claude-sonnet-5-5` at `medium` effort for every agent. `easy` held 10 textbook tasks and `hard` held 10 single-function edge-case tasks. Both were later removed (they remain in git history), and these runs used the Reviewer from before the PR-style review change.
 
 | Suite | Hidden tests passed | Reviewer PASS on attempt 1 | Debug rounds | API calls | Tokens (in / out) | Cost |
@@ -221,7 +235,7 @@ It prints a per-task table, logs the evaluation to Weave, and saves per-task JSO
 
 What this does and doesn't show:
 
-- **The self-healing loop is not validated.** In 20 tasks the Reviewer never failed code that was actually wrong, so the "Debugger fixes a real bug" path has not run once.
+- **The self-healing loop was not exercised in these runs.** In these 20 tasks the Reviewer never failed code that was actually wrong.
 - **The one Debugger run was a false rejection.** The Reviewer failed `merge_sorted` 3 times, so the pipeline halted and would not have deployed it. The code was correct: it passed the hidden test, and every version was also checked against 3,000 random inputs for values and 3,000 for stability, with no errors. The Reviewer's objections were about code quality and cost, not correctness. The first draft did contain dead code (`... if False else ...`).
 - **Pipeline bug found.** In one round the Debugger returned two code blocks: a version, a note that it had found a bug, then a corrected version. `extract_code` keeps the first block, so the pipeline continued with the version the Debugger had rejected. Here the "bug" was a false alarm and both versions were correct, but in general this picks the wrong code.
 - **10/10 hidden tests is not proof of strength.** These are small, fully specified tasks, and the result comes from a single run of each suite.
