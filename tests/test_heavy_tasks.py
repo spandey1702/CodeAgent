@@ -334,6 +334,172 @@ def parse_query(qs):
         out.setdefault(decode(key), []).append(decode(value))
     return out
 ''',
+    "url_shortener": '''
+import re
+
+ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+class CodeTakenError(ValueError):
+    pass
+
+def _base62(n):
+    out = ""
+    while n:
+        n, r = divmod(n, 62)
+        out = ALPHABET[r] + out
+    return out
+
+class ShortenerService:
+    def __init__(self):
+        self._urls, self._visits = {}, {}
+        self._generated_for = {}   # url -> its live generated code
+        self._ever_used = set()
+        self._counter = 0
+
+    def shorten(self, url, custom_code=None):
+        if not isinstance(url, str) or not re.fullmatch(r"https?://\\S+", url):
+            raise ValueError(f"invalid url: {url!r}")
+        if custom_code is None:
+            if url in self._generated_for:
+                return self._generated_for[url]
+            while True:
+                self._counter += 1
+                code = _base62(self._counter)
+                if code not in self._ever_used:
+                    break
+            self._generated_for[url] = code
+        else:
+            if not isinstance(custom_code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{3,20}", custom_code):
+                raise ValueError(f"invalid code: {custom_code!r}")
+            if custom_code in self._ever_used:
+                raise CodeTakenError(custom_code)
+            code = custom_code
+        self._ever_used.add(code)
+        self._urls[code], self._visits[code] = url, 0
+        return code
+
+    def _require(self, code):
+        if code not in self._urls:
+            raise KeyError(code)
+
+    def resolve(self, code):
+        self._require(code)
+        self._visits[code] += 1
+        return self._urls[code]
+
+    def stats(self, code):
+        self._require(code)
+        return {"url": self._urls[code], "visits": self._visits[code]}
+
+    def delete(self, code):
+        self._require(code)
+        url = self._urls.pop(code)
+        del self._visits[code]
+        if self._generated_for.get(url) == code:
+            del self._generated_for[url]
+
+class ShortenerAPI:
+    def __init__(self, service=None):
+        self.service = service if service is not None else ShortenerService()
+
+    @staticmethod
+    def _error(status, message):
+        return status, {"error": message}
+
+    def handle(self, method, path, body=None):
+        if path == "/shorten":
+            if method != "POST":
+                return self._error(405, "method not allowed")
+            if not isinstance(body, dict) or "url" not in body or set(body) - {"url", "code"}:
+                return self._error(400, "body must be {'url': ..., 'code': optional}")
+            try:
+                code = self.service.shorten(body["url"], body.get("code"))
+            except CodeTakenError:
+                return self._error(409, "code already taken")
+            except ValueError as e:
+                return self._error(400, str(e))
+            return 201, {"code": code, "url": body["url"]}
+        stats = re.fullmatch(r"/stats/([^/]+)", path)
+        single = re.fullmatch(r"/([^/]+)", path)
+        if not stats and not single:
+            return self._error(404, "not found")
+        allowed = ("GET",) if stats else ("GET", "DELETE")
+        if method not in allowed:
+            return self._error(405, "method not allowed")
+        try:
+            if stats:
+                return 200, self.service.stats(stats.group(1))
+            code = single.group(1)
+            if method == "GET":
+                return 302, {"location": self.service.resolve(code)}
+            self.service.delete(code)
+            return 204, None
+        except KeyError:
+            return self._error(404, "unknown code")
+''',
+    "kv_store_transactions": '''
+_DELETED = object()
+
+class KVStore:
+    def __init__(self):
+        self._data = {}
+        self._layers = []   # one dict of changes per open transaction
+
+    def _lookup(self, key):
+        for layer in reversed(self._layers):
+            if key in layer:
+                value = layer[key]
+                return None if value is _DELETED else value
+        return self._data.get(key)
+
+    def _write(self, key, value):
+        if self._layers:
+            self._layers[-1][key] = value
+        elif value is _DELETED:
+            self._data.pop(key, None)
+        else:
+            self._data[key] = value
+
+    def set(self, key, value):
+        if value is None:
+            raise ValueError("value must not be None")
+        self._write(key, value)
+
+    def get(self, key):
+        return self._lookup(key)
+
+    def delete(self, key):
+        if self._lookup(key) is None:
+            raise KeyError(key)
+        self._write(key, _DELETED)
+
+    def snapshot(self):
+        view = dict(self._data)
+        for layer in self._layers:
+            for key, value in layer.items():
+                if value is _DELETED:
+                    view.pop(key, None)
+                else:
+                    view[key] = value
+        return view
+
+    def count(self, value):
+        return sum(1 for v in self.snapshot().values() if v == value)
+
+    def begin(self):
+        self._layers.append({})
+
+    def commit(self):
+        if not self._layers:
+            raise RuntimeError("no open transaction")
+        for key, value in self._layers.pop().items():
+            self._write(key, value)
+
+    def rollback(self):
+        if not self._layers:
+            raise RuntimeError("no open transaction")
+        self._layers.pop()
+''',
 }
 
 STUB_CLASS = (

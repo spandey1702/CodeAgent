@@ -509,4 +509,233 @@ HEAVY_TASKS = [
                 assert parse_query('na%20me=v') == {'na me': ['v']}
             """),
     },
+
+    # ── Mini projects: several classes working together in one module ──
+    {
+        "task_id": "url_shortener",
+        "prompt": dedent("""\
+            Build a small URL shortener as one Python module with three parts.
+
+            1. class CodeTakenError(ValueError).
+
+            2. class ShortenerService, an in-memory service:
+            - shorten(url: str, custom_code: str | None = None) -> str returns a short code.
+              url must be a str matching http:// or https:// followed by one or more
+              non-whitespace characters, with nothing else; otherwise raise ValueError (this
+              includes None). Without custom_code, the code is generated: base62 of a counter
+              that starts at 1, using the alphabet 0-9 then a-z then A-Z, so the first codes are
+              '1', '2', ... and the 62nd is '10'. A generated code skips any code already in use
+              or ever used, including custom codes. Shortening a URL that already has a live
+              generated code, without custom_code, returns that same code. With custom_code, it
+              must be 3 to 20 characters of letters, digits, '-' or '_' (otherwise ValueError),
+              and if it is already in use or was ever used, raise CodeTakenError.
+            - resolve(code) -> str returns the URL and counts one visit. Raise KeyError for an
+              unknown or deleted code.
+            - stats(code) -> dict returns {"url": url, "visits": n} and does not count a visit.
+              Raise KeyError for an unknown or deleted code.
+            - delete(code) removes the code; raise KeyError if it is unknown or already deleted.
+              Deleted codes are never reused.
+
+            3. class ShortenerAPI with __init__(self, service=None), which creates a
+            ShortenerService if none is given, and handle(self, method, path, body=None) ->
+            tuple returning (status_code, response_body):
+            - POST /shorten with body {"url": ..., "code": optional custom code} returns 201 and
+              {"code": code, "url": url}. Return 400 and {"error": message} if the body is not a
+              dict, lacks "url", has any other field, or the service raises ValueError; return
+              409 and {"error": message} on CodeTakenError.
+            - GET /<code> returns 302 and {"location": url} and counts a visit.
+            - GET /stats/<code> returns 200 and the stats dict.
+            - DELETE /<code> returns 204 and None.
+            - Unknown or deleted codes return 404 and {"error": message}. Any other method on
+              these paths returns 405 and {"error": message}. Any other path returns 404."""),
+        "test": dedent("""\
+            import pytest
+            from solution import ShortenerService, ShortenerAPI, CodeTakenError
+
+            def test_generated_codes_and_dedupe():
+                s = ShortenerService()
+                assert s.shorten('https://a.com') == '1'
+                assert s.shorten('http://b.com/x?y=1') == '2'
+                assert s.shorten('https://a.com') == '1'
+                codes = [s.shorten(f'https://e.com/{i}') for i in range(60)]
+                assert codes[-1] == '10'
+
+            def test_generated_codes_skip_custom_codes():
+                s = ShortenerService()
+                s.shorten('https://custom.com', '100')
+                codes = [s.shorten(f'https://e.com/{i}') for i in range(3844)]
+                assert '100' not in codes
+                assert codes[-1] == '101'
+
+            def test_custom_codes():
+                s = ShortenerService()
+                assert s.shorten('https://a.com', 'my-link_1') == 'my-link_1'
+                assert s.shorten('https://a.com') == '1'
+                with pytest.raises(CodeTakenError):
+                    s.shorten('https://other.com', 'my-link_1')
+                for bad in ['ab', 'a' * 21, 'has space', 'bad!', 5]:
+                    with pytest.raises(ValueError):
+                        s.shorten('https://a.com', bad)
+
+            @pytest.mark.parametrize('url', [None, '', 'ftp://a.com', 'https://', 'http://a b',
+                                             'https://a.com\\n', 'a.com', 42])
+            def test_invalid_urls(url):
+                with pytest.raises(ValueError):
+                    ShortenerService().shorten(url)
+
+            def test_resolve_stats_delete():
+                s = ShortenerService()
+                code = s.shorten('https://a.com')
+                assert s.stats(code) == {'url': 'https://a.com', 'visits': 0}
+                assert s.resolve(code) == 'https://a.com'
+                s.resolve(code)
+                assert s.stats(code) == {'url': 'https://a.com', 'visits': 2}
+                s.delete(code)
+                for call in (s.resolve, s.stats, s.delete):
+                    with pytest.raises(KeyError):
+                        call(code)
+                with pytest.raises(KeyError):
+                    s.resolve('nope')
+                assert s.shorten('https://a.com') == '2'
+                s.shorten('https://x.com', 'abc')
+                s.delete('abc')
+                with pytest.raises(CodeTakenError):
+                    s.shorten('https://y.com', 'abc')
+
+            def test_api():
+                api = ShortenerAPI()
+                assert api.handle('POST', '/shorten', {'url': 'https://a.com'}) == (201, {'code': '1', 'url': 'https://a.com'})
+                assert api.handle('POST', '/shorten', {'url': 'https://b.com', 'code': 'bee'}) == (201, {'code': 'bee', 'url': 'https://b.com'})
+                assert api.handle('GET', '/1') == (302, {'location': 'https://a.com'})
+                assert api.handle('GET', '/stats/1') == (200, {'url': 'https://a.com', 'visits': 1})
+                assert api.handle('DELETE', '/bee') == (204, None)
+
+            def _is_error(result, status):
+                code, body = result
+                return code == status and isinstance(body, dict) and 'error' in body
+
+            def test_api_errors():
+                api = ShortenerAPI()
+                api.handle('POST', '/shorten', {'url': 'https://a.com', 'code': 'taken'})
+                assert _is_error(api.handle('POST', '/shorten', {'url': 'https://b.com', 'code': 'taken'}), 409)
+                for body in [None, 'x', {}, {'url': 'nope'}, {'url': 'https://a.com', 'extra': 1}, {'url': 'https://a.com', 'code': 'x'}]:
+                    assert _is_error(api.handle('POST', '/shorten', body), 400), body
+                assert _is_error(api.handle('GET', '/missing'), 404)
+                assert _is_error(api.handle('GET', '/stats/missing'), 404)
+                assert _is_error(api.handle('DELETE', '/missing'), 404)
+                assert _is_error(api.handle('GET', '/a/b/c'), 404)
+                assert _is_error(api.handle('GET', '/shorten'), 405)
+                assert _is_error(api.handle('PUT', '/taken'), 405)
+                api.handle('DELETE', '/taken')
+                assert _is_error(api.handle('GET', '/taken'), 404)
+
+            def test_api_uses_the_given_service():
+                service = ShortenerService()
+                api = ShortenerAPI(service)
+                api.handle('POST', '/shorten', {'url': 'https://a.com'})
+                assert service.stats('1') == {'url': 'https://a.com', 'visits': 0}
+            """),
+    },
+    {
+        "task_id": "kv_store_transactions",
+        "prompt": dedent("""\
+            Build an in-memory key-value store with nested transactions: a Python class KVStore.
+
+            - set(key, value) stores value under key. value must not be None (raise ValueError).
+            - get(key) returns the value, or None if the key is missing.
+            - delete(key) removes the key; raise KeyError if it is missing.
+            - count(value) -> int returns how many keys currently hold a value equal to value.
+            - snapshot() -> dict returns a copy of all current key/value pairs.
+            - begin() opens a new transaction, nested inside any already open.
+            - rollback() discards every change made in the innermost open transaction and
+              closes it.
+            - commit() closes the innermost open transaction and keeps its changes: they become
+              part of the enclosing transaction, or permanent if there is none.
+            - commit() or rollback() with no open transaction raises RuntimeError.
+
+            Reads (get, count, snapshot) always see the current state, including changes made in
+            open transactions. Rolling back must restore keys deleted in that transaction and
+            remove keys created in it."""),
+        "test": dedent("""\
+            import pytest
+            from solution import KVStore
+
+            def test_basic():
+                kv = KVStore()
+                assert kv.get('a') is None
+                kv.set('a', 1)
+                kv.set('b', 1)
+                assert kv.get('a') == 1 and kv.count(1) == 2
+                kv.delete('a')
+                assert kv.get('a') is None and kv.count(1) == 1
+                with pytest.raises(KeyError):
+                    kv.delete('a')
+                with pytest.raises(ValueError):
+                    kv.set('c', None)
+
+            def test_rollback_and_nesting():
+                kv = KVStore()
+                kv.set('a', 1)
+                kv.begin()
+                kv.set('a', 2)
+                kv.begin()
+                kv.set('a', 3)
+                kv.set('new', 'x')
+                assert kv.get('a') == 3
+                kv.rollback()
+                assert kv.get('a') == 2 and kv.get('new') is None
+                kv.commit()
+                assert kv.get('a') == 2
+                with pytest.raises(RuntimeError):
+                    kv.rollback()
+                with pytest.raises(RuntimeError):
+                    kv.commit()
+
+            def test_inner_commit_still_rolled_back_by_outer():
+                kv = KVStore()
+                kv.begin()
+                kv.begin()
+                kv.set('b', 5)
+                kv.commit()
+                assert kv.get('b') == 5
+                kv.rollback()
+                assert kv.get('b') is None
+
+            def test_delete_inside_transactions():
+                kv = KVStore()
+                kv.set('c', 1)
+                kv.begin()
+                kv.delete('c')
+                assert kv.get('c') is None and kv.count(1) == 0
+                with pytest.raises(KeyError):
+                    kv.delete('c')
+                kv.rollback()
+                assert kv.get('c') == 1
+                kv.begin()
+                kv.set('d', 1)
+                kv.delete('d')
+                kv.commit()
+                assert kv.get('d') is None
+                assert kv.snapshot() == {'c': 1}
+
+            def test_count_and_snapshot_see_open_transactions():
+                kv = KVStore()
+                kv.set('x', 'v')
+                kv.set('y', 'v')
+                kv.begin()
+                kv.set('y', 'w')
+                assert kv.count('v') == 1
+                assert kv.snapshot() == {'x': 'v', 'y': 'w'}
+                kv.rollback()
+                assert kv.count('v') == 2
+
+            def test_snapshot_is_a_copy():
+                kv = KVStore()
+                kv.set('k', 1)
+                snap = kv.snapshot()
+                snap['z'] = 2
+                snap['k'] = 99
+                assert kv.get('z') is None and kv.get('k') == 1
+            """),
+    },
 ]
