@@ -1,6 +1,5 @@
 """The eval's scorers and dataset. No API calls and no weave import needed."""
 import os
-import re
 from unittest.mock import patch
 
 import pytest
@@ -13,103 +12,28 @@ from evals.weave_eval import (
     TASKS, debug_iterations, passes_hidden_test, reviewer_passed_first_try, run_codeagent,
 )
 
-# Known-good solutions: every hidden test must pass on these, or the test
-# itself is wrong and would count a correct agent as failing.
-REFERENCE = {
-    "is_palindrome": (
-        "def is_palindrome(s):\n"
-        "    t = [c.lower() for c in s if c.isalnum()]\n"
-        "    return t == t[::-1]\n"
-    ),
-    "fizzbuzz": (
-        "def fizzbuzz(n):\n"
-        "    return ['FizzBuzz' if i % 15 == 0 else 'Fizz' if i % 3 == 0 else "
-        "'Buzz' if i % 5 == 0 else str(i) for i in range(1, n + 1)]\n"
-    ),
-    "word_frequencies": (
-        "import re\n"
-        "from collections import Counter\n"
-        "def word_frequencies(text):\n"
-        "    return dict(Counter(w.lower() for w in re.findall('[A-Za-z]+', text)))\n"
-    ),
-    "flatten": (
-        "def flatten(nested):\n"
-        "    out = []\n"
-        "    for x in nested:\n"
-        "        out.extend(flatten(x) if isinstance(x, list) else [x])\n"
-        "    return out\n"
-    ),
-    "merge_intervals": (
-        "def merge_intervals(intervals):\n"
-        "    out = []\n"
-        "    for s, e in sorted(intervals):\n"
-        "        if out and s <= out[-1][1]:\n"
-        "            out[-1][1] = max(out[-1][1], e)\n"
-        "        else:\n"
-        "            out.append([s, e])\n"
-        "    return out\n"
-    ),
-    "roman_to_int": (
-        "def roman_to_int(s):\n"
-        "    v = {'I': 1, 'V': 5, 'X': 10, 'L': 50, 'C': 100, 'D': 500, 'M': 1000}\n"
-        "    total = 0\n"
-        "    for a, b in zip(s, s[1:] + ' '):\n"
-        "        total += -v[a] if b != ' ' and v[a] < v[b] else v[a]\n"
-        "    return total\n"
-    ),
-    "chunk": (
-        "def chunk(items, size):\n"
-        "    if size < 1:\n"
-        "        raise ValueError('size must be at least 1')\n"
-        "    return [items[i:i + size] for i in range(0, len(items), size)]\n"
-    ),
-    "is_balanced": (
-        "def is_balanced(s):\n"
-        "    pairs = {')': '(', ']': '[', '}': '{'}\n"
-        "    stack = []\n"
-        "    for c in s:\n"
-        "        if c in '([{':\n"
-        "            stack.append(c)\n"
-        "        elif c in pairs:\n"
-        "            if not stack or stack.pop() != pairs[c]:\n"
-        "                return False\n"
-        "    return not stack\n"
-    ),
-    "rle_encode": (
-        "from itertools import groupby\n"
-        "def rle_encode(s):\n"
-        "    return ''.join(f'{k}{len(list(g))}' for k, g in groupby(s))\n"
-    ),
-    "second_largest": (
-        "def second_largest(nums):\n"
-        "    d = sorted(set(nums))\n"
-        "    return d[-2] if len(d) >= 2 else None\n"
-    ),
-}
+# A small self-contained task for testing the scorers themselves
+PALINDROME_TEST = (
+    "from solution import is_palindrome\n\n"
+    "def test_is_palindrome():\n"
+    "    assert is_palindrome('A man, a plan, a canal: Panama')\n"
+    "    assert is_palindrome('')\n"
+    "    assert not is_palindrome('hello')\n"
+)
+PALINDROME = (
+    "def is_palindrome(s):\n"
+    "    t = [c.lower() for c in s if c.isalnum()]\n"
+    "    return t == t[::-1]\n"
+)
 
 
-class TestDataset:
-    def test_has_8_to_10_tasks_with_unique_ids(self):
-        ids = [t["task_id"] for t in TASKS]
-        assert 8 <= len(ids) <= 10
-        assert len(set(ids)) == len(ids)
-
-    def test_every_task_has_a_reference_solution(self):
-        assert set(REFERENCE) == {t["task_id"] for t in TASKS}
-
-    @pytest.mark.parametrize("task", TASKS, ids=lambda t: t["task_id"])
-    def test_prompt_names_the_function_the_test_imports(self, task):
-        imported = re.search(r"from solution import (\w+)", task["test"]).group(1)
-        assert f"{imported}(" in task["prompt"]
-
-    @pytest.mark.parametrize("task", TASKS, ids=lambda t: t["task_id"])
-    def test_hidden_test_passes_on_reference_solution(self, task):
-        score = passes_hidden_test({"final_code": REFERENCE[task["task_id"]]}, task["test"])
-        assert score == {"passed": True, "detail": ""}
+def test_the_suite_is_the_heavy_suite():
+    from evals.heavy_tasks import HEAVY_TASKS
+    assert TASKS is HEAVY_TASKS
 
 
 class TestPassesHiddenTest:
-    TEST = TASKS[0]["test"]  # is_palindrome
+    TEST = PALINDROME_TEST
 
     def test_wrong_code_fails_with_pytest_output(self):
         score = passes_hidden_test({"final_code": "def is_palindrome(s):\n    return True\n"}, self.TEST)
@@ -117,7 +41,7 @@ class TestPassesHiddenTest:
         assert "assert" in score["detail"]
 
     def test_code_in_markdown_fences_is_extracted(self):
-        fenced = "Here you go:\n```python\n" + REFERENCE["is_palindrome"] + "```\n"
+        fenced = "Here you go:\n```python\n" + PALINDROME + "```\n"
         assert passes_hidden_test({"final_code": fenced}, self.TEST)["passed"] is True
 
     def test_syntax_error_fails(self):

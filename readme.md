@@ -191,7 +191,7 @@ WANDB_API_KEY=your_wandb_api_key   # https://wandb.ai/authorize
 
 **What is traced.** Each agent call (`generate_response`) is a Weave op named after the agent and its role, such as `CoderAgent.developer`, `ReviewerAgent.code_reviewer`, `DebuggerAgent.bug_hunter` and `ExplainerAgent.code_explainer`. The logged inputs are the prompt and output schema. The agent object, which holds the API client, is never logged. Every call carries `agent`, `role` and `model` attributes. Weave also traces the Anthropic SDK, so each agent call has a child `anthropic.beta.Messages.create` call with token usage and latency. Traces go to a Weave project named `codeagent`. Without the key or the package, the decorator is a plain pass-through.
 
-**The eval.** `evals/weave_eval.py` runs the pipeline (`codeagent_mcp.pipeline.run_pipeline`, the same loop as `run_full_pipeline` without the deploy step) on 10 small Python tasks. Each task has its own pytest asserts that the agents never see. Scorers:
+**The eval.** `evals/weave_eval.py` runs the pipeline (`codeagent_mcp.pipeline.run_pipeline`, the same loop as `run_full_pipeline` without the deploy step) on the heavy task suite in `evals/heavy_tasks.py`. These are whole components rather than one-liners: an in-memory REST-style API, an expression parser that must not use `eval`, a thread-safe ledger, a token-bucket rate limiter, retry with backoff, dependency ordering, a nested JSON diff, query-string parsing, and small mini projects. Each task has its own pytest asserts that the agents never see. Scorers:
 
 | Scorer | Measures |
 |---|---|
@@ -199,12 +199,12 @@ WANDB_API_KEY=your_wandb_api_key   # https://wandb.ai/authorize
 | `reviewer_passed_first_try` | The Reviewer said PASS on attempt 1 |
 | `debug_iterations` | Debugger rounds used (0 to 2) |
 
-A pipeline that crashes counts as a failure; it is not dropped. Each hidden test is checked against a reference solution in `tests/test_weave_eval.py`, so a wrong test can't fail a correct agent.
+A pipeline that crashes counts as a failure; it is not dropped. Each hidden test is checked against a reference solution in `tests/test_heavy_tasks.py`, so a wrong test can't fail a correct agent. It must also fail a do-nothing stub, so it actually measures something. Hidden tests time out after 20 seconds.
 
 ```bash
 # Makes real Anthropic API calls: 3 to 9 per task, depending on debug rounds
 python -m evals.weave_eval --limit 1   # one task, a cheap smoke run
-python -m evals.weave_eval             # all 10 tasks
+python -m evals.weave_eval             # every heavy task
 python -m evals.weave_eval --model claude-sonnet-5-5 --effort medium   # cheaper: one model and effort for every agent
 ```
 
@@ -212,9 +212,7 @@ python -m evals.weave_eval --model claude-sonnet-5-5 --effort medium   # cheaper
 
 It prints a per-task table, logs the evaluation to Weave, and saves per-task JSON to `evals/results/`, which is gitignored.
 
-There are two task suites. `easy` holds 10 textbook tasks. `hard` (`--suite hard`, in `evals/hard_tasks.py`) holds 10 edge-case tasks: strict parsing, Unicode identity, off-by-one boundaries, LRU ordering, bounded thread concurrency, a lazy stable merge, SemVer precedence, and a word-wrap spec that differs from `textwrap`. The hard tasks were committed before the agent ever ran on them and were not tuned afterwards.
-
-**Results so far.** Each suite was run once on 2026-12-11, with `claude-sonnet-5-5` at `medium` effort for every agent. Each task's limit was 3 attempts.
+**Earlier results.** Before the heavy suite, two smaller suites were each run once on 2026-12-11, with `claude-sonnet-5-5` at `medium` effort for every agent. `easy` held 10 textbook tasks and `hard` held 10 single-function edge-case tasks. Both were later removed (they remain in git history), and these runs used the Reviewer from before the PR-style review change.
 
 | Suite | Hidden tests passed | Reviewer PASS on attempt 1 | Debug rounds | API calls | Tokens (in / out) | Cost |
 |---|---|---|---|---|---|---|
@@ -241,7 +239,7 @@ CodeAgent/
 │   ├── pipeline.py         # run_pipeline: the full-pipeline loop, returning a structured result
 │   ├── tracing.py          # Optional W&B Weave tracing (off without weave + WANDB_API_KEY)
 │   └── plugin_server.py    # MCP server, all tool definitions, and the pipeline
-├── evals/weave_eval.py     # Weave evaluation: 10 tasks with hidden tests
+├── evals/                  # Weave evaluation: heavy_tasks.py (tasks + hidden tests), weave_eval.py
 ├── examples/               # Runnable examples (need ANTHROPIC_API_KEY)
 ├── tests/                  # pytest suite (no API calls; the client is mocked)
 ├── pyproject.toml          # Package config
