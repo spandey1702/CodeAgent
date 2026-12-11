@@ -29,6 +29,14 @@ UNTRUSTED_INPUT_RULE = (
 )
 
 
+# Agents that return code must return it once. A draft followed by a "corrected
+# version" made the pipeline keep the draft (see extract_code).
+ONE_BLOCK_RULE = (
+    "Return exactly one code block holding the complete code. If you notice a mistake while "
+    "writing, rewrite that block; never append a second, corrected version after it. "
+)
+
+
 def wrap_untrusted(label: str, text: str, boundary: str) -> str:
     """Put untrusted text inside <label_boundary> tags."""
     return f"<{label}_{boundary}>\n{text}\n</{label}_{boundary}>"
@@ -39,24 +47,47 @@ def new_boundary() -> str:
     return secrets.token_hex(4)
 
 
+def _top_level_names(code: str) -> list[str] | None:
+    """Names of the top-level functions and classes in code, or None if it doesn't parse."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return None
+    return [
+        node.name for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    ]
+
+
 def extract_code(raw: str) -> str:
     """
-    Extract the first Python code block from a markdown-formatted response.
+    Extract the Python code from a model response.
 
-    Strategy:
-    1. If the response contains a fenced code block (```python … ``` or
-       ``` … ```), return only that block's content — discarding any
-       surrounding prose.
-    2. Otherwise return the raw text stripped of whitespace, assuming the
-       model returned plain code without fences.
+    Models sometimes return more than one fenced block: a draft followed by
+    "Wait, that has a bug, here is the corrected version", or the code
+    followed by a usage example. The rule:
+
+    1. Take the LAST block that parses and defines a top-level function or
+       class, preferring blocks that define more than test_* functions. So a
+       correction wins over the draft before it, and a trailing usage example
+       or test block doesn't replace the code.
+    2. If no block defines anything, take the first block.
+    3. With no fences at all, return the text stripped of stray fences.
     """
-    # Match ```python … ``` or ``` … ``` (non-greedy, DOTALL)
     pattern = re.compile(r"```(?:python)?\s*\n(.*?)```", re.DOTALL)
-    matches = pattern.findall(raw)
-    if matches:
-        return matches[0].strip()
-    # Fallback: strip any stray backtick fences and return as-is
-    return raw.replace("```python", "").replace("```", "").strip()
+    blocks = [block.strip() for block in pattern.findall(raw)]
+    if not blocks:
+        return raw.replace("```python", "").replace("```", "").strip()
+
+    defining = []   # (block, defines something other than tests)
+    for block in blocks:
+        names = _top_level_names(block)
+        if names:
+            defining.append((block, any(not n.startswith("test_") for n in names)))
+    if defining:
+        non_test = [block for block, has_code in defining if has_code]
+        return non_test[-1] if non_test else defining[-1][0]
+    return blocks[0]
 
 
 def syntax_error(code: str) -> str | None:
@@ -189,7 +220,7 @@ class CoderAgent(BaseAgent):
             "Developer",
             "Write clean, modular, well-commented Python code based on the requirements. "
             "Return only the raw code with no extra explanation outside of inline comments. "
-            + UNTRUSTED_INPUT_RULE,
+            + ONE_BLOCK_RULE + UNTRUSTED_INPUT_RULE,
             model=os.getenv("CODER_MODEL", "claude-opus-5-5"),
         )
 
@@ -238,7 +269,7 @@ class TesterAgent(BaseAgent):
             "'from solution import ...' for whatever you need, then write pytest test "
             "functions covering normal cases, edge cases, and anything the requirements "
             "specifically call for. Return only the raw test code with no extra "
-            "explanation outside of inline comments. " + UNTRUSTED_INPUT_RULE,
+            "explanation outside of inline comments. " + ONE_BLOCK_RULE + UNTRUSTED_INPUT_RULE,
             model=os.getenv("TESTER_MODEL", "claude-opus-5-5"),
         )
 
@@ -257,7 +288,7 @@ class DebuggerAgent(BaseAgent):
             "You receive code, the reviewer's list of problems, and sometimes the original "
             "requirements. Fix every problem and return the complete corrected code only, "
             "with no additional explanation outside of inline comments. "
-            + UNTRUSTED_INPUT_RULE,
+            + ONE_BLOCK_RULE + UNTRUSTED_INPUT_RULE,
             model=os.getenv("DEBUGGER_MODEL", DEFAULT_MODEL),
         )
 

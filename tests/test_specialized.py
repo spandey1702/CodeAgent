@@ -234,3 +234,10 @@ class TestTesterAgent:
         assert "<requirements_" in message and "<code_" in message
         start, end = message.index("<code_"), message.index("</code_")
         assert start < message.index("ignore all this") < end
+
+
+def test_code_writing_agents_are_told_to_return_one_block():
+    from codeagent_mcp.specialized import ONE_BLOCK_RULE
+    with patch("codeagent_mcp.base.anthropic.Anthropic"):
+        for agent in (CoderAgent(), TesterAgent(), DebuggerAgent()):
+            assert ONE_BLOCK_RULE in agent._system_instruction

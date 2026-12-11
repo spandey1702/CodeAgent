@@ -34,10 +34,47 @@ class TestExtractCode:
         raw = "```python\ndef add(a, b):\n    return a + b\n```"
         assert DeployerAgent._extract_code(raw) == "def add(a, b):\n    return a + b"
 
-    def test_takes_first_block_when_multiple(self):
+    def test_takes_first_block_when_no_block_defines_anything(self):
         raw = "```python\nfirst = 1\n```\n```python\nsecond = 2\n```"
-        result = DeployerAgent._extract_code(raw)
-        assert "first = 1" in result
+        assert DeployerAgent._extract_code(raw) == "first = 1"
+
+    def test_corrected_version_wins_over_the_draft(self):
+        # Seen in an eval run: the Debugger wrote a draft, noticed a bug, then
+        # appended a corrected version. The draft used to be kept.
+        raw = (
+            "```python\ndef f(x):\n    return x + 2  # draft\n```\n\n"
+            "Wait: that's wrong. Here is the corrected version:\n\n"
+            "```python\ndef f(x):\n    return x + 1\n```"
+        )
+        assert DeployerAgent._extract_code(raw) == "def f(x):\n    return x + 1"
+
+    def test_trailing_usage_example_does_not_replace_the_code(self):
+        raw = (
+            "```python\ndef add(a, b):\n    return a + b\n```\n"
+            "Usage:\n```python\nprint(add(1, 2))\n```"
+        )
+        assert DeployerAgent._extract_code(raw) == "def add(a, b):\n    return a + b"
+
+    def test_trailing_test_block_does_not_replace_the_code(self):
+        raw = (
+            "```python\nclass Stack:\n    pass\n```\n"
+            "```python\ndef test_stack():\n    assert Stack()\n```"
+        )
+        assert DeployerAgent._extract_code(raw) == "class Stack:\n    pass"
+
+    def test_last_test_block_wins_for_test_only_output(self):
+        raw = (
+            "```python\ndef test_a():\n    assert 1 == 2\n```\n"
+            "```python\ndef test_a():\n    assert 1 == 1\n```"
+        )
+        assert DeployerAgent._extract_code(raw) == "def test_a():\n    assert 1 == 1"
+
+    def test_unparseable_correction_is_skipped(self):
+        raw = (
+            "```python\ndef f():\n    return 1\n```\n"
+            "```python\ndef f(:\n    return 2\n```"
+        )
+        assert DeployerAgent._extract_code(raw) == "def f():\n    return 1"
 
 
 @pytest.fixture(autouse=True)
