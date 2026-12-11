@@ -15,6 +15,7 @@ Run (makes real Anthropic API calls and logs to W&B Weave):
     pip install -e ".[tracing]"
     python -m evals.weave_eval            # all tasks
     python -m evals.weave_eval --limit 2  # first 2 tasks, for a cheap smoke run
+    python -m evals.weave_eval --model claude-sonnet-5-5 --effort medium  # cheaper run
 
 Needs ANTHROPIC_API_KEY and WANDB_API_KEY (from the environment or .env).
 The scorers import nothing from weave, so the unit tests run without it.
@@ -271,13 +272,21 @@ def _models_in_use() -> dict:
         "reviewer": os.getenv("REVIEWER_MODEL", "claude-opus-5-5"),
         "tester": os.getenv("TESTER_MODEL", "claude-opus-5-5"),
         "debugger": os.getenv("DEBUGGER_MODEL", DEFAULT_MODEL),
+        "effort": os.getenv("CODEAGENT_EFFORT") or "agent defaults (high)",
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--limit", type=int, default=None, help="only run the first N tasks")
+    parser.add_argument("--model", help="use this model for every agent (sets CODER_MODEL etc.)")
+    parser.add_argument("--effort", help="effort for every agent: low, medium, high, xhigh, max")
     args = parser.parse_args(argv)
+    if args.model:
+        for var in ("CODER_MODEL", "REVIEWER_MODEL", "TESTER_MODEL", "DEBUGGER_MODEL"):
+            os.environ[var] = args.model
+    if args.effort:
+        os.environ["CODEAGENT_EFFORT"] = args.effort
 
     load_dotenv()
     missing = [k for k in ("ANTHROPIC_API_KEY", "WANDB_API_KEY") if not os.getenv(k)]

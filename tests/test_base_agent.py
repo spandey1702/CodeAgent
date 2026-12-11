@@ -31,6 +31,7 @@ class ConcreteAgent(BaseAgent):
 def client(monkeypatch):
     """A mocked Anthropic client. Both endpoints return the same canned reply."""
     monkeypatch.delenv("ANTHROPIC_API_MODEL", raising=False)
+    monkeypatch.delenv("CODEAGENT_EFFORT", raising=False)
     with patch("codeagent_mcp.base.anthropic.Anthropic") as client_cls:
         yield client_cls
 
@@ -66,6 +67,30 @@ class TestBaseAgentInit:
         monkeypatch.setenv("ANTHROPIC_API_MODEL", "claude-opus-5-5")
         agent = BaseAgent("Tester", "You are a test agent.", model="claude-haiku-4-5")
         assert agent._model_name == "claude-haiku-4-5"
+
+
+class TestEffort:
+    def test_default_effort(self, client):
+        assert ConcreteAgent().effort == "high"
+
+    def test_env_overrides_effort(self, monkeypatch, client):
+        monkeypatch.setenv("CODEAGENT_EFFORT", "medium")
+        assert ConcreteAgent().effort == "medium"
+
+    def test_env_overrides_an_agent_specific_effort(self, monkeypatch, client):
+        monkeypatch.setenv("CODEAGENT_EFFORT", "medium")
+        assert BaseAgent("Explainer", "x", effort="low").effort == "medium"
+
+    def test_invalid_effort_raises(self, monkeypatch, client):
+        monkeypatch.setenv("CODEAGENT_EFFORT", "turbo")
+        with pytest.raises(ValueError, match="turbo"):
+            ConcreteAgent()
+
+    def test_effort_is_sent(self, monkeypatch, client):
+        monkeypatch.setenv("CODEAGENT_EFFORT", "low")
+        _create(client).return_value = _mock_response("ok")
+        ConcreteAgent().generate_response("x")
+        assert _create(client).call_args.kwargs["output_config"] == {"effort": "low"}
 
 
 class TestGenerateResponse:

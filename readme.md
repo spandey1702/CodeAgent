@@ -204,7 +204,10 @@ A pipeline that crashes counts as a failure; it is not dropped. Each hidden test
 # Makes real Anthropic API calls: 3 to 9 per task, depending on debug rounds
 python -m evals.weave_eval --limit 1   # one task, a cheap smoke run
 python -m evals.weave_eval             # all 10 tasks
+python -m evals.weave_eval --model claude-sonnet-5-5 --effort medium   # cheaper: one model and effort for every agent
 ```
+
+`--effort` sets `CODEAGENT_EFFORT`, which also works outside the eval: it overrides every agent's effort level.
 
 It prints a per-task table, logs the evaluation to Weave, and saves per-task JSON to `evals/results/`, which is gitignored.
 

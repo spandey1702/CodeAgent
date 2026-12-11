@@ -13,6 +13,8 @@ DEFAULT_MODEL = "claude-sonnet-5-5"
 # against this limit, so a small value silently cuts code off mid-function.
 MAX_TOKENS = 16000
 
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+
 # Models that accept server-side refusal fallbacks: if the model declines a
 # request, the API retries it on a suitable fallback model in the same call.
 _FALLBACK_MODELS = {
@@ -40,7 +42,12 @@ class BaseAgent:
 
         self.role = role
         self.instructions = instructions
-        self.effort = effort
+        # CODEAGENT_EFFORT overrides every agent's effort (e.g. "medium" for cheaper eval runs)
+        self.effort = os.getenv("CODEAGENT_EFFORT") or effort
+        if self.effort not in EFFORT_LEVELS:
+            raise ValueError(
+                f"Invalid effort {self.effort!r}: use one of {', '.join(EFFORT_LEVELS)}."
+            )
         self.logger = logging.getLogger(self.role)
 
         # The SDK retries rate limits (429), server errors (5xx) and connection
