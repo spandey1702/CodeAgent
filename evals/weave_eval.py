@@ -16,6 +16,7 @@ Run (makes real Anthropic API calls and logs to W&B Weave):
     python -m evals.weave_eval            # all tasks
     python -m evals.weave_eval --limit 2  # first 2 tasks, for a cheap smoke run
     python -m evals.weave_eval --model claude-sonnet-5-5 --effort medium  # cheaper run
+    python -m evals.weave_eval --suite hard   # 10 edge-case tasks from evals/hard_tasks.py
 
 Needs ANTHROPIC_API_KEY and WANDB_API_KEY (from the environment or .env).
 The scorers import nothing from weave, so the unit tests run without it.
@@ -222,6 +223,11 @@ TASKS = [
 ]
 
 
+def _suites() -> dict[str, list[dict]]:
+    from evals.hard_tasks import HARD_TASKS
+    return {"easy": TASKS, "hard": HARD_TASKS}
+
+
 # ── Scorers ───────────────────────────────────────────────────────────────────
 # Each receives the model output (a dict from run_codeagent) plus the dataset
 # columns it names. A pipeline that crashed has output["error"] set and no code.
@@ -279,6 +285,8 @@ def _models_in_use() -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--limit", type=int, default=None, help="only run the first N tasks")
+    parser.add_argument("--suite", choices=sorted(SUITES), default="easy",
+                        help="easy: textbook tasks; hard: edge-case tasks (evals/hard_tasks.py)")
     parser.add_argument("--model", help="use this model for every agent (sets CODER_MODEL etc.)")
     parser.add_argument("--effort", help="effort for every agent: low, medium, high, xhigh, max")
     args = parser.parse_args(argv)
@@ -308,7 +316,8 @@ def main(argv: list[str] | None = None) -> int:
         print("weave.init failed; see the warning above.", file=sys.stderr)
         return 1
 
-    tasks = TASKS[: args.limit] if args.limit else TASKS
+    suite = SUITES[args.suite]
+    tasks = suite[: args.limit] if args.limit else suite
     rows: dict[str, dict] = {}
 
     # Wrap as ops so the eval UI shows them; record per-task results for the local report
@@ -323,21 +332,23 @@ def main(argv: list[str] | None = None) -> int:
         return score
 
     evaluation = weave.Evaluation(
-        name="codeagent-hidden-tests",
-        dataset=weave.Dataset(name="codeagent-tasks", rows=tasks),
+        name="codeagent-hidden-tests" + ("" if args.suite == "easy" else f"-{args.suite}"),
+        dataset=weave.Dataset(
+            name="codeagent-tasks" + ("" if args.suite == "easy" else f"-{args.suite}"), rows=tasks
+        ),
         scorers=[
             weave.op(hidden_test_scorer, name="passes_hidden_test"),
             weave.op(reviewer_passed_first_try),
             weave.op(debug_iterations),
         ],
-        metadata={"models": _models_in_use(), "max_attempts": 3, "tasks": len(tasks)},
+        metadata={"models": _models_in_use(), "max_attempts": 3, "tasks": len(tasks), "suite": args.suite},
     )
     summary = asyncio.run(evaluation.evaluate(weave.op(model, name="codeagent_pipeline")))
 
     report = _report(tasks, rows)
     print("\n" + report["text"])
     RESULTS_DIR.mkdir(exist_ok=True)
-    out_file = RESULTS_DIR / f"run-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    out_file = RESULTS_DIR / f"run-{args.suite}-{time.strftime('%Y%m%d-%H%M%S')}.json"
     out_file.write_text(json.dumps({"summary": summary, "tasks": report["tasks"]}, indent=2, default=str))
     print(f"\nPer-task results saved to {out_file}")
     return 0
@@ -373,6 +384,9 @@ def _report(tasks: list[dict], rows: dict[str, dict]) -> dict:
     lines.append(f"reviewer PASS on attempt 1: {first}/{n}")
     lines.append(f"debug rounds used (total):  {debug}  (mean {debug / n:.2f})")
     return {"text": "\n".join(lines), "tasks": per_task}
+
+
+SUITES = _suites()
 
 
 if __name__ == "__main__":
