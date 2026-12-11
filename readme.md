@@ -226,6 +226,16 @@ Each of the 4 Debugger rounds was traced in Weave and checked by hand:
 
 What this shows: the self-healing loop worked once, on one real bug (1 of 4 debug rounds). The other 3 rounds came from false alarms by the Reviewer or the Tester, and false alarms cost one correct task its deploy. Every task's final code passed its hidden test. One run of 10 tasks is a small sample.
 
+**Results: heavy suite with Debugger disputes (`--disputes`).** One run on 2026-12-11 with the same settings, after two changes: the `extract_code` fix (take the corrected block, not the draft) and letting the Debugger dispute findings it can show are wrong.
+
+| Hidden tests passed | Pipeline would deploy | Reviewer PASS on attempt 1 | Debug rounds | Disputes | API calls | Tokens (in / out) | Cost |
+|---|---|---|---|---|---|---|---|
+| 10/10 | 10/10 | 9/10 | 1 | 2 | 32 | 53,816 / 36,666 | ~$0.47 |
+
+The one debug round was on `expression_evaluator`. The Reviewer raised two blocking issues. One was a real edge case the spec doesn't cover: `(-8)**0.5` returned a complex number. The Debugger fixed it, and it now raises `ValueError`. The other finding contradicted itself (the Reviewer conceded the behaviour was correct), and the Debugger disputed it. With the dispute in front of it, the Reviewer passed the code on the next round.
+
+What this does and doesn't show: the dispute mechanism worked as designed once. It also cannot be credited with the better deploy count. The false alarms from the previous run (`todo_api`, `url_shortener`) didn't come up at all this time, because model output varies from run to run. Telling the two versions apart needs several runs of each version on the same code, and that hasn't been done.
+
 **Earlier results.** Before the heavy suite, two smaller suites were each run once on 2026-12-11, with `claude-sonnet-5-5` at `medium` effort for every agent. `easy` held 10 textbook tasks and `hard` held 10 single-function edge-case tasks. Both were later removed (they remain in git history), and these runs used the Reviewer from before the PR-style review change.
 
 | Suite | Hidden tests passed | Reviewer PASS on attempt 1 | Debug rounds | API calls | Tokens (in / out) | Cost |
@@ -237,7 +247,7 @@ What this does and doesn't show:
 
 - **The self-healing loop was not exercised in these runs.** In these 20 tasks the Reviewer never failed code that was actually wrong.
 - **The one Debugger run was a false rejection.** The Reviewer failed `merge_sorted` 3 times, so the pipeline halted and would not have deployed it. The code was correct: it passed the hidden test, and every version was also checked against 3,000 random inputs for values and 3,000 for stability, with no errors. The Reviewer's objections were about code quality and cost, not correctness. The first draft did contain dead code (`... if False else ...`).
-- **Pipeline bug found.** In one round the Debugger returned two code blocks: a version, a note that it had found a bug, then a corrected version. `extract_code` keeps the first block, so the pipeline continued with the version the Debugger had rejected. Here the "bug" was a false alarm and both versions were correct, but in general this picks the wrong code.
+- **Pipeline bug found, since fixed.** In one round the Debugger returned two code blocks: a version, a note that it had found a bug, then a corrected version. `extract_code` kept the first block, so the pipeline continued with the version the Debugger had rejected. It now takes the corrected block; replaying this exact output confirms it.
 - **10/10 hidden tests is not proof of strength.** These are small, fully specified tasks, and the result comes from a single run of each suite.
 
 ---
