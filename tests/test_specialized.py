@@ -64,11 +64,11 @@ class TestPerAgentModels:
             assert DebuggerAgent()._model_name == "claude-sonnet-5-5"
 
 
-def _reviewer_replying(verdict: str, issues: list[str]):
+def _reviewer_replying(verdict: str, issues: list[str], nits: list[str] | None = None):
     """A ReviewerAgent whose API call returns the given structured verdict."""
     with patch("codeagent_mcp.base.anthropic.Anthropic"):
         reviewer = ReviewerAgent()
-    reply = json.dumps({"verdict": verdict, "issues": issues})
+    reply = json.dumps({"verdict": verdict, "issues": issues, "nits": nits or []})
     patcher = patch.object(reviewer, "generate_response", return_value=reply)
     return reviewer, patcher
 
@@ -107,6 +107,41 @@ class TestReview:
     def test_as_text(self):
         assert Review(False, ["a", "b"]).as_text() == "FAIL\n- a\n- b"
         assert Review(True).as_text() == "PASS"
+
+    def test_as_text_with_nits(self):
+        assert Review(True, nits=["rename x"]).as_text() == "PASS\n- nit: rename x"
+        assert Review(False, ["crash on None"], ["rename x"]).as_text() == (
+            "FAIL\n- crash on None\n- nit: rename x"
+        )
+
+    def test_nits_alone_do_not_fail_the_review(self):
+        reviewer, patcher = _reviewer_replying("PASS", [], ["prefer a dict comprehension"])
+        with patcher:
+            review = reviewer.review("x = 1")
+        assert review.passed is True
+        assert review.nits == ["prefer a dict comprehension"]
+
+    def test_pass_with_a_blocking_issue_counts_as_fail(self):
+        reviewer, patcher = _reviewer_replying("PASS", ["IndexError on empty list in first()"])
+        with patcher:
+            assert reviewer.review("def first(xs): return xs[0]").passed is False
+
+    def test_reply_without_nits_field_still_parses(self):
+        with patch("codeagent_mcp.base.anthropic.Anthropic"):
+            reviewer = ReviewerAgent()
+        reply = json.dumps({"verdict": "FAIL", "issues": ["bug"]})
+        with patch.object(reviewer, "generate_response", return_value=reply):
+            review = reviewer.review("x = 1")
+        assert review.passed is False and review.nits == []
+
+    def test_schema_separates_blocking_issues_from_nits(self):
+        assert REVIEW_SCHEMA["required"] == ["verdict", "issues", "nits"]
+
+    def test_instructions_cover_the_pr_review_checklist(self):
+        with patch("codeagent_mcp.base.anthropic.Anthropic"):
+            prompt = ReviewerAgent()._system_instruction.lower()
+        for topic in ("pull request", "exception", "none", "race", "security", "nits", "blocking"):
+            assert topic in prompt, topic
 
 
 class TestWrapUntrusted:

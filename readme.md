@@ -21,8 +21,9 @@ CoderAgent      →  writes the first draft
 Syntax check    →  the code must parse (free, no API call)
     │
     ▼
-ReviewerAgent   →  checks it against your prompt, for bugs and security
-    │   ▲          verdict is structured JSON: PASS or FAIL + issues
+ReviewerAgent   →  reviews it like a PR: requirements, edge cases, exceptions,
+    │   ▲          None checks, concurrency, security. Structured JSON: PASS or
+    │   │          FAIL + blocking issues, plus nits that never fail the code
     │   │  up to 3 checks, 2 debug rounds
     ▼   │
 DebuggerAgent   →  fixes the issues, with your prompt in view, and re-submits

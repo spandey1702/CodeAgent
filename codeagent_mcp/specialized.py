@@ -72,26 +72,57 @@ def syntax_error(code: str) -> str | None:
 @dataclass
 class Review:
     passed: bool
-    issues: list[str] = field(default_factory=list)
+    issues: list[str] = field(default_factory=list)   # blocking: each one fails the review
+    nits: list[str] = field(default_factory=list)     # non-blocking: never fail the review
 
     def as_text(self) -> str:
-        """PASS, or FAIL followed by the issues: the format the debugger and MCP clients read."""
+        """PASS, or FAIL followed by the blocking issues, then any nits: the format
+        the debugger and MCP clients read."""
+        nits = "".join(f"\n- nit: {nit}" for nit in self.nits)
         if self.passed:
-            return "PASS" + "".join(f"\n- note: {issue}" for issue in self.issues)
-        return "FAIL" + "".join(f"\n- {issue}" for issue in self.issues)
+            return "PASS" + "".join(f"\n- note: {issue}" for issue in self.issues) + nits
+        return "FAIL" + "".join(f"\n- {issue}" for issue in self.issues) + nits
 
 
 # Structured output: the API guarantees the reviewer's reply is JSON in this shape,
-# so the verdict is a field, not a word to search for in free text
+# so the verdict is a field, not a word to search for in free text. Blocking issues
+# and nits are separate fields, so a style comment can't fail correct code.
 REVIEW_SCHEMA = {
     "type": "object",
     "properties": {
         "verdict": {"type": "string", "enum": ["PASS", "FAIL"]},
         "issues": {"type": "array", "items": {"type": "string"}},
+        "nits": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["verdict", "issues"],
+    "required": ["verdict", "issues", "nits"],
     "additionalProperties": False,
 }
+
+# The Reviewer works like a senior engineer reviewing a pull request
+PR_REVIEW_INSTRUCTIONS = (
+    "Review the code the way a senior engineer reviews a pull request. When requirements are "
+    "given, the code must do what they ask; missing or wrong behaviour is a blocking issue. "
+    "Go through this checklist:\n"
+    "1. Correctness against the requirements, including edge cases: empty input, None, zero, "
+    "negative numbers, boundaries and off-by-one errors, duplicates, Unicode.\n"
+    "2. Exceptions: errors that can escape unexpectedly, exceptions swallowed silently, bare "
+    "or overly broad except clauses, the wrong exception type where the requirements name one, "
+    "and resources (files, locks, threads) not released on error paths.\n"
+    "3. None and input checks: missing None, empty or type checks on input the requirements "
+    "allow, and inputs that would crash deep inside the code with an unhelpful error such as "
+    "AttributeError or TypeError instead of a clear one.\n"
+    "4. State and concurrency: race conditions, shared mutable state, mutating the caller's "
+    "arguments, returning internal state that callers can change.\n"
+    "5. Security: eval or exec on input, injection, unsafe file or shell use, hardcoded "
+    "secrets.\n"
+    "6. Readability and maintainability.\n"
+    "Put a finding in issues (blocking) only if it makes the code wrong, crash or raise the "
+    "wrong exception on input it must handle, lose or corrupt data, race, or be insecure. For "
+    "each blocking issue, name the function or line, the input that triggers it and what goes "
+    "wrong. Everything else goes in nits: style, naming, comments, performance that doesn't "
+    "matter at this scale, and validation or misuse the requirements don't call for. The "
+    "verdict is PASS when issues is empty, even if there are nits, and FAIL otherwise. "
+)
 
 
 @dataclass
@@ -175,11 +206,7 @@ class ReviewerAgent(BaseAgent):
     def __init__(self):
         super().__init__(
             "Code Reviewer",
-            "Review the code for bugs, security issues, and bad practices. When requirements "
-            "are given, also check that the code does what they ask: missing or wrong "
-            "behaviour is an issue. Give the verdict PASS only if the code is correct and "
-            "acceptable; otherwise FAIL. List every problem in issues (for PASS, issues may "
-            "hold minor notes). " + UNTRUSTED_INPUT_RULE,
+            PR_REVIEW_INSTRUCTIONS + UNTRUSTED_INPUT_RULE,
             model=os.getenv("REVIEWER_MODEL", "claude-opus-5-5"),
         )
 
@@ -191,7 +218,9 @@ class ReviewerAgent(BaseAgent):
         parts.append(wrap_untrusted("code", code, boundary))
         reply = self.generate_response("\n\n".join(parts), output_schema=REVIEW_SCHEMA)
         data = json.loads(reply)
-        return Review(passed=data["verdict"] == "PASS", issues=list(data["issues"]))
+        issues, nits = list(data["issues"]), list(data.get("nits", []))
+        # A PASS that still lists a blocking issue is treated as FAIL: the issue wins
+        return Review(passed=data["verdict"] == "PASS" and not issues, issues=issues, nits=nits)
 
 
 class TesterAgent(BaseAgent):
