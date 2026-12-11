@@ -66,14 +66,14 @@ def debug_iterations(output: dict) -> dict:
 
 # ── Model under test ──────────────────────────────────────────────────────────
 
-def run_codeagent(prompt: str) -> dict:
+def run_codeagent(prompt: str, allow_disputes: bool = False) -> dict:
     """Run the pipeline on one prompt. Errors become part of the output, so a
     crash is scored as a failure instead of dropping the task."""
     from codeagent_mcp.pipeline import run_pipeline
 
     started = time.monotonic()
     try:
-        result = run_pipeline(prompt)
+        result = run_pipeline(prompt, allow_disputes=allow_disputes)
         output = asdict(result)
         output["pipeline_passed"] = result.passed
         output["error"] = ""
@@ -100,6 +100,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=None, help="only run the first N tasks")
     parser.add_argument("--model", help="use this model for every agent (sets CODER_MODEL etc.)")
     parser.add_argument("--effort", help="effort for every agent: low, medium, high, xhigh, max")
+    parser.add_argument("--disputes", action="store_true",
+                        help="let the Debugger push back on findings it can show are wrong")
     args = parser.parse_args(argv)
     if args.model:
         for var in ("CODER_MODEL", "REVIEWER_MODEL", "TESTER_MODEL", "DEBUGGER_MODEL"):
@@ -132,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Wrap as ops so the eval UI shows them; record per-task results for the local report
     def model(task_id: str, prompt: str) -> dict:
-        output = run_codeagent(prompt)
+        output = run_codeagent(prompt, allow_disputes=args.disputes)
         rows.setdefault(task_id, {})["output"] = output
         return output
 
@@ -142,14 +144,15 @@ def main(argv: list[str] | None = None) -> int:
         return score
 
     evaluation = weave.Evaluation(
-        name="codeagent-hidden-tests-heavy",
+        name="codeagent-hidden-tests-heavy" + ("-disputes" if args.disputes else ""),
         dataset=weave.Dataset(name="codeagent-heavy-tasks", rows=tasks),
         scorers=[
             weave.op(hidden_test_scorer, name="passes_hidden_test"),
             weave.op(reviewer_passed_first_try),
             weave.op(debug_iterations),
         ],
-        metadata={"models": _models_in_use(), "max_attempts": 3, "tasks": len(tasks), "suite": "heavy"},
+        metadata={"models": _models_in_use(), "max_attempts": 3, "tasks": len(tasks), "suite": "heavy",
+                  "allow_disputes": args.disputes},
     )
     summary = asyncio.run(evaluation.evaluate(weave.op(model, name="codeagent_pipeline")))
 
@@ -191,6 +194,10 @@ def _report(tasks: list[dict], rows: dict[str, dict]) -> dict:
     lines.append(f"hidden tests passed:        {passed}/{n}")
     lines.append(f"reviewer PASS on attempt 1: {first}/{n}")
     lines.append(f"debug rounds used (total):  {debug}  (mean {debug / n:.2f})")
+    disputes = sum(len(t.get("disputes") or []) for t in per_task)
+    deploy = sum(bool(t.get("pipeline_passed")) for t in per_task)
+    lines.append(f"pipeline would deploy:      {deploy}/{n}")
+    lines.append(f"disputes raised (total):    {disputes}")
     return {"text": "\n".join(lines), "tasks": per_task}
 
 

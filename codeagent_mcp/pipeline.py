@@ -13,7 +13,7 @@ import logging
 from dataclasses import dataclass, field
 
 from .specialized import (
-    CoderAgent, DebuggerAgent, ExplainerAgent, ReviewerAgent, Review, TesterAgent,
+    CoderAgent, DebuggerAgent, Dispute, ExplainerAgent, ReviewerAgent, Review, TesterAgent,
     run_tests, syntax_error,
 )
 
@@ -33,6 +33,7 @@ class PipelineResult:
     stop_reason: str
     review_verdicts: list[bool] = field(default_factory=list)  # one per attempt
     explanation: str = ""
+    disputes: list[Dispute] = field(default_factory=list)  # only with allow_disputes
 
     @property
     def passed(self) -> bool:
@@ -40,22 +41,43 @@ class PipelineResult:
         return self.reviewer_passed and self.tests_passed
 
 
-def _check(code: str, requirements: str, reviewer: ReviewerAgent) -> Review:
+def _check(code: str, requirements: str, reviewer: ReviewerAgent, disputes=None) -> Review:
     """Syntax first (free and certain), then the reviewer. Same as plugin_server._check."""
     error = syntax_error(code)
     if error:
         logger.info(f"Syntax check failed: {error}")
         return Review(passed=False, issues=[f"The code does not parse: {error}"])
+    if disputes:
+        return reviewer.review(code, requirements, disputes=disputes)
     return reviewer.review(code, requirements)
 
 
-def run_pipeline(prompt: str, explain: bool = False, max_attempts: int = MAX_ATTEMPTS) -> PipelineResult:
-    """Generate code for prompt, check and debug it, and return what happened."""
+def run_pipeline(
+    prompt: str,
+    explain: bool = False,
+    max_attempts: int = MAX_ATTEMPTS,
+    allow_disputes: bool = False,
+) -> PipelineResult:
+    """Generate code for prompt, check and debug it, and return what happened.
+
+    With allow_disputes, the Debugger may push back on findings it can show are
+    wrong (DebuggerAgent.fix_or_dispute). Its disputes go to the Reviewer and the
+    Tester in later rounds, which re-check them. A dispute never passes code on
+    its own: the review and the tests must still pass. Off by default, so the loop
+    matches run_full_pipeline exactly."""
     coder, reviewer, tester, debugger = CoderAgent(), ReviewerAgent(), TesterAgent(), DebuggerAgent()
 
     current_code = coder.generate_response(prompt)
     verdicts: list[bool] = []
     debug_rounds = 0
+    disputes: list[Dispute] = []
+
+    def debug(feedback: str) -> str:
+        if not allow_disputes:
+            return debugger.fix(current_code, feedback, prompt)
+        result = debugger.fix_or_dispute(current_code, feedback, prompt)
+        disputes.extend(result.disputes)
+        return result.code
 
     def result(attempt: int, review: Review, tests_passed: bool, stop_reason: str) -> PipelineResult:
         explanation = ExplainerAgent().explain(current_code) if explain else ""
@@ -69,14 +91,18 @@ def run_pipeline(prompt: str, explain: bool = False, max_attempts: int = MAX_ATT
             stop_reason=stop_reason,
             review_verdicts=list(verdicts),
             explanation=explanation,
+            disputes=list(disputes),
         )
 
     for attempt in range(1, max_attempts + 1):
-        review = _check(current_code, prompt, reviewer)
+        review = _check(current_code, prompt, reviewer, disputes)
         verdicts.append(review.passed)
 
         if review.passed:
-            test_code = tester.write_tests(current_code, prompt)
+            if disputes:
+                test_code = tester.write_tests(current_code, prompt, disputes=disputes)
+            else:
+                test_code = tester.write_tests(current_code, prompt)
             test_result = run_tests(current_code, test_code)
             if test_result.passed:
                 return result(attempt, review, True, f"Passed review and tests on attempt {attempt}.")
@@ -85,13 +111,13 @@ def run_pipeline(prompt: str, explain: bool = False, max_attempts: int = MAX_ATT
                     attempt, review, False,
                     f"Halted after {max_attempts} attempts: the last one passed review but failed tests.",
                 )
-            current_code = debugger.fix(current_code, test_result.as_text(), prompt)
+            current_code = debug(test_result.as_text())
             debug_rounds += 1
             continue
 
         if attempt == max_attempts:
             return result(attempt, review, False, f"Halted after {max_attempts} failed checks.")
-        current_code = debugger.fix(current_code, review.as_text(), prompt)
+        current_code = debug(review.as_text())
         debug_rounds += 1
 
     raise ValueError("max_attempts must be at least 1")

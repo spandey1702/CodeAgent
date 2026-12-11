@@ -84,8 +84,9 @@ class TestRunCodeagent:
             final_code="x = 1", attempts=2, reviewer_passed=True, first_review_passed=False,
             tests_passed=True, debug_rounds=1, stop_reason="ok", review_verdicts=[False, True],
         )
-        with patch("codeagent_mcp.pipeline.run_pipeline", return_value=result):
+        with patch("codeagent_mcp.pipeline.run_pipeline", return_value=result) as run:
             out = run_codeagent("p")
+        assert run.call_args.kwargs == {"allow_disputes": False}
         assert out["final_code"] == "x = 1"
         assert out["attempts"] == 2 and out["debug_rounds"] == 1
         assert out["first_review_passed"] is False
@@ -123,3 +124,14 @@ def test_main_refuses_without_keys(monkeypatch, capsys):
     monkeypatch.delenv("WANDB_API_KEY", raising=False)
     assert weave_eval.main([]) == 2
     assert "WANDB_API_KEY" in capsys.readouterr().err
+
+
+def test_run_codeagent_passes_the_disputes_flag():
+    result = PipelineResult(
+        final_code="x = 1", attempts=1, reviewer_passed=True, first_review_passed=True,
+        tests_passed=True, debug_rounds=0, stop_reason="ok",
+    )
+    with patch("codeagent_mcp.pipeline.run_pipeline", return_value=result) as run:
+        out = run_codeagent("p", allow_disputes=True)
+    assert run.call_args.kwargs == {"allow_disputes": True}
+    assert out["disputes"] == []

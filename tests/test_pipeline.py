@@ -9,7 +9,7 @@ os.environ.setdefault("ANTHROPIC_API_KEY", "test-key-for-unit-tests")
 
 from codeagent_mcp import pipeline, plugin_server
 from codeagent_mcp.pipeline import run_pipeline
-from codeagent_mcp.specialized import Review, TestResult
+from codeagent_mcp.specialized import DebugResult, Dispute, Review, TestResult
 
 PASS = Review(True, [])
 FAIL = Review(False, ["off by one"])
@@ -154,3 +154,40 @@ def test_end_to_end_with_mocked_anthropic():
     assert result.passed
     assert result.attempts == 1
     assert "def add" in result.final_code
+
+
+class TestDisputes:
+    DISPUTE = Dispute("returns 404 for PUT", "the draft returns 405; checked the handler")
+
+    def _run(self, reviews, test_results, debug_results, allow_disputes=True):
+        classes, agents = _mocks(reviews, test_results)
+        agents["debugger"].fix_or_dispute.side_effect = list(debug_results)
+        with patch.multiple(pipeline, **classes):
+            return run_pipeline("set x", allow_disputes=allow_disputes), agents
+
+    def test_off_by_default_uses_fix(self):
+        result, agents = _run([FAIL, PASS], [TESTS_PASS])
+        agents["debugger"].fix_or_dispute.assert_not_called()
+        assert result.disputes == []
+
+    def test_disputes_reach_the_next_review_and_the_tester(self):
+        result, agents = self._run([FAIL, PASS], [TESTS_PASS], [DebugResult("x = 1", [self.DISPUTE])])
+        assert result.passed
+        assert result.disputes == [self.DISPUTE]
+        assert result.final_code == "x = 1"   # disputed, so unchanged
+        second = agents["reviewer"].review.call_args_list[1]
+        assert second.kwargs["disputes"] == [self.DISPUTE]
+        assert agents["tester"].write_tests.call_args.kwargs["disputes"] == [self.DISPUTE]
+
+    def test_a_dispute_alone_does_not_pass_code(self):
+        result, _ = self._run(
+            [FAIL, FAIL, FAIL], [],
+            [DebugResult("x = 1", [self.DISPUTE]), DebugResult("x = 1", [self.DISPUTE])],
+        )
+        assert not result.passed
+        assert len(result.disputes) == 2
+
+    def test_fixes_are_applied_too(self):
+        result, agents = self._run([PASS, PASS], [TESTS_FAIL, TESTS_PASS], [DebugResult("x = 2", [])])
+        assert result.passed and result.final_code == "x = 2"
+        agents["debugger"].fix_or_dispute.assert_called_once_with("x = 1", TESTS_FAIL.as_text(), "set x")
