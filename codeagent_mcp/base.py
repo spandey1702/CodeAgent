@@ -3,6 +3,8 @@ import logging
 import anthropic
 from dotenv import load_dotenv
 
+from .tracing import trace_agent_call
+
 load_dotenv()
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
@@ -50,6 +52,7 @@ class BaseAgent:
         self._model_name = model or os.getenv("ANTHROPIC_API_MODEL", DEFAULT_MODEL)
         self._system_instruction = f"You are a {self.role}. {self.instructions}"
 
+    @trace_agent_call
     def generate_response(self, user_query: str, output_schema: dict | None = None) -> str:
         """
         Call the Claude API and return the text response.

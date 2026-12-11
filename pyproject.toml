@@ -34,3 +34,7 @@ dev = [
     "pytest>=8.0.0",
     "pytest-mock>=3.14.0",
 ]
+# W&B Weave tracing and the eval in evals/. Off unless WANDB_API_KEY is also set.
+tracing = [
+    "weave>=0.54",
+]
