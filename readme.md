@@ -178,6 +178,38 @@ codeagent --cli
 
 ---
 
+## Tracing and evaluation (W&B Weave)
+
+Tracing is optional and off by default. It turns on only when `weave` is installed **and** `WANDB_API_KEY` is set:
+
+```bash
+pip install -e ".[tracing]"
+# .env
+WANDB_API_KEY=your_wandb_api_key   # https://wandb.ai/authorize
+```
+
+**What is traced.** Each agent call (`generate_response`) is a Weave op named after the agent and its role, such as `CoderAgent.developer`, `ReviewerAgent.code_reviewer`, `DebuggerAgent.bug_hunter` and `ExplainerAgent.code_explainer`. The logged inputs are the prompt and output schema. The agent object, which holds the API client, is never logged. Every call carries `agent`, `role` and `model` attributes. Weave also traces the Anthropic SDK, so each agent call has a child `anthropic.beta.Messages.create` call with token usage and latency. Traces go to a Weave project named `codeagent`. Without the key or the package, the decorator is a plain pass-through.
+
+**The eval.** `evals/weave_eval.py` runs the pipeline (`codeagent_mcp.pipeline.run_pipeline`, the same loop as `run_full_pipeline` without the deploy step) on 10 small Python tasks. Each task has its own pytest asserts that the agents never see. Scorers:
+
+| Scorer | Measures |
+|---|---|
+| `passes_hidden_test` | The final code passes the task's hidden test, run in a subprocess with a 10s timeout |
+| `reviewer_passed_first_try` | The Reviewer said PASS on attempt 1 |
+| `debug_iterations` | Debugger rounds used (0 to 2) |
+
+A pipeline that crashes counts as a failure; it is not dropped. Each hidden test is checked against a reference solution in `tests/test_weave_eval.py`, so a wrong test can't fail a correct agent.
+
+```bash
+# Makes real Anthropic API calls: 3 to 9 per task, depending on debug rounds
+python -m evals.weave_eval --limit 1   # one task, a cheap smoke run
+python -m evals.weave_eval             # all 10 tasks
+```
+
+It prints a per-task table, logs the evaluation to Weave, and saves per-task JSON to `evals/results/`, which is gitignored.
+
+---
+
 ## Project structure
 
 ```
@@ -186,7 +218,10 @@ CodeAgent/
 │   ├── __init__.py         # Exports all agents
 │   ├── base.py             # BaseAgent — shared Claude setup and response checks
 │   ├── specialized.py      # The agents, the structured Review, syntax check, untrusted-input wrapping
+│   ├── pipeline.py         # run_pipeline: the full-pipeline loop, returning a structured result
+│   ├── tracing.py          # Optional W&B Weave tracing (off without weave + WANDB_API_KEY)
 │   └── plugin_server.py    # MCP server, all tool definitions, and the pipeline
+├── evals/weave_eval.py     # Weave evaluation: 10 tasks with hidden tests
 ├── examples/               # Runnable examples (need ANTHROPIC_API_KEY)
 ├── tests/                  # pytest suite (no API calls; the client is mocked)
 ├── pyproject.toml          # Package config
